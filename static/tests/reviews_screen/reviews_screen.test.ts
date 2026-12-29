@@ -35,7 +35,7 @@ const button = (root: ParentNode, label: string): HTMLButtonElement =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === label)!;
 // a row's Version / Repo / PR / Branch / Status cells, as text
 const cols = (row: HTMLElement): string[] =>
-  [...row.querySelectorAll("td:not(.pr-updated)")].slice(0, 5).map(text);
+  [...row.querySelectorAll("td:not(.pr-author, .pr-updated)")].slice(0, 5).map(text);
 const kebab = (row: HTMLElement): HTMLButtonElement =>
   row.querySelector<HTMLButtonElement>(".dash-kebab")!;
 // a task's "Show N previous pull requests" button
@@ -56,6 +56,13 @@ async function click(el: HTMLElement): Promise<void> {
 }
 const clickMenu = (label: string) => click(button(document.querySelector(".action-menu")!, label));
 const clickDialog = (label: string) => click(button(dialog()!, label));
+
+async function pickFilter(label: string): Promise<void> {
+  const select = app.root.querySelector<HTMLSelectElement>(".rev-filter select")!;
+  select.value = [...select.options].find((o) => text(o) === label)!.value;
+  select.dispatchEvent(new Event("change"));
+  await app.settle();
+}
 
 async function addPr(value: string): Promise<void> {
   const input = app.root.querySelector<HTMLInputElement>(".rev-add input")!;
@@ -109,7 +116,7 @@ describe("Reviews screen — the queue", () => {
         };
       },
     });
-    expect(app.root.querySelectorAll("thead th").length).toBe(7); // no CI column
+    expect(app.root.querySelectorAll("thead th").length).toBe(8); // no CI column
     const pill = (row: HTMLElement) => row.querySelector<HTMLElement>(".rev-status .rev-ci");
     const pills = (row: HTMLElement) =>
       [...row.querySelectorAll(".rev-status > *")].map((el) => [el.className, text(el)]);
@@ -487,26 +494,34 @@ describe("Reviews screen — the queue", () => {
   });
 
   it("filters tasks by status (a task stays when any of its PRs matches)", async () => {
-    app = await mount();
-    const sel = app.root.querySelector<HTMLSelectElement>(".panel-filters select")!;
-    const pick = async (v: string): Promise<void> => {
-      sel.value = v;
-      sel.dispatchEvent(new Event("change"));
-      await app.settle();
-    };
-    await pick("merged");
-    expect(groupNames()).toEqual(["17.0-fix-y"]);
-    await pick("rplus");
+    app = await mount({
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        states: { ...MERGEBOT.states, "other/lib#4": "error" },
+      }),
+      "/api/prs/review-status": { statuses: { "odoo/enterprise#2": "commented" } },
+    });
+    const filter = app.root.querySelector<HTMLElement>(".rev-filter")!;
+    expect(text(filter)).toMatch(/^Filter:/);
+    expect([...filter.querySelectorAll("option")].map(text)).toEqual([
+      "All",
+      "My PRs",
+      "Commented",
+      "To review",
+      "Error",
+      "External",
+    ]);
+    await pickFilter("Commented");
+    expect(groupNames()).toEqual(["18.0-task-x"]);
+    await pickFilter("To review");
+    expect(groupNames()).toEqual(["18.0-task-x"]);
+    await pickFilter("Error");
     expect(groupNames()).toEqual(["ext-branch"]);
-    await pick("reviewed");
-    expect(groupNames()).toEqual(["18.0-task-x"]);
-    await pick("to_review");
-    expect(groupNames()).toEqual(["18.0-task-x"]);
-    await pick("");
+    await pickFilter("All");
     expect(groupNames()).toHaveLength(3);
   });
 
-  it("shows a PR in a mergebot staging as Staged, and filters on it", async () => {
+  it("shows a PR in a mergebot staging as Staged", async () => {
     app = await mount({
       "/api/mergebot": mergebotRoute({
         ...MERGEBOT,
@@ -514,11 +529,22 @@ describe("Reviews screen — the queue", () => {
       }),
     });
     expect(cols(groupRows("ext-branch")[0])[4]).toBe("Staged");
-    const sel = app.root.querySelector<HTMLSelectElement>(".panel-filters select")!;
-    sel.value = "staged";
-    sel.dispatchEvent(new Event("change"));
-    await app.settle();
-    expect(groupNames()).toEqual(["ext-branch"]);
+  });
+
+  it("disables Add PR while its input is empty", async () => {
+    app = await mount();
+    const input = app.root.querySelector<HTMLInputElement>(".rev-add input")!;
+    const disabledWith = async (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+      await app.settle();
+      return button(app.root, "Add PR").disabled;
+    };
+    expect(button(app.root, "Add PR").disabled).toBe(true);
+    expect(await disabledWith("odoo/odoo#7")).toBe(false);
+    expect(await disabledWith("  ")).toBe(true);
+    await addPr("odoo/odoo#1"); // already tracked: the input is emptied
+    expect(button(app.root, "Add PR").disabled).toBe(true);
   });
 
   it("shows the empty state and a load failure", async () => {
@@ -746,6 +772,74 @@ describe("Reviews screen — task link", () => {
   });
 });
 
+describe("Reviews screen — author", () => {
+  const authors = (branch: string) =>
+    groupRows(branch).map((r) => [cols(r)[1], text(r.querySelector(".pr-author"))]);
+  const infos = (extra: Record<number, object>) => ({
+    "/api/prs/info": { prs: PR_INFO.prs.map((pr) => ({ ...pr, ...extra[pr.number] })) },
+  });
+
+  it("shows who opened each PR, a forward port having its source's author", async () => {
+    app = await mount(
+      infos({
+        1: { author: "ann" },
+        2: { author: "bob" },
+        3: { author: "eve" },
+        4: { author: "" },
+        30: { author: "fw-bot" },
+      }),
+    );
+    expect(authors("18.0-task-x")).toEqual([
+      ["odoo/odoo#1", "ann"],
+      ["odoo/enterprise#2", "bob"],
+    ]);
+    await click(previousToggle("17.0-fix-y"));
+    expect(authors("17.0-fix-y")).toEqual([
+      ["odoo/odoo#3", "eve"],
+      ["odoo/odoo#30", "eve"],
+    ]);
+    expect(authors("ext-branch")).toEqual([["other/lib#4", "—"]]); // deleted account
+  });
+
+  it("gives a tracked forward port its source's author, or none without its source", async () => {
+    const port = { id: "odoo/odoo#30", github: "odoo/odoo", number: 30 };
+    const routes = infos({
+      3: { author: "eve" },
+      30: { author: "fw-bot", branch: "18.0-17.0-fix-y-123456-fw" },
+    });
+    app = await mount(routes, { reviews: [port, ...REVIEWS] });
+    expect(authors("17.0-fix-y").at(-1)).toEqual(["odoo/odoo#30", "eve"]);
+    app.destroy();
+    app = await mount(routes, { reviews: [port] });
+    expect(authors(groupNames()[0])).toEqual([["odoo/odoo#30", "—"]]);
+  });
+
+  it("sorts the tasks by author on demand, the unknown ones last", async () => {
+    app = await mount(
+      infos({ 1: { author: "" }, 2: { author: "" }, 3: { author: "eve" }, 4: { author: "bob" } }),
+    );
+    const sort = async () => {
+      await click(
+        [...app.root.querySelectorAll<HTMLElement>(".pr-list th")].find((th) =>
+          text(th).startsWith("Author"),
+        )!,
+      );
+      return groupNames();
+    };
+    expect(await sort()).toEqual(["ext-branch", "17.0-fix-y", "18.0-task-x"]);
+    expect(await sort()).toEqual(["17.0-fix-y", "ext-branch", "18.0-task-x"]);
+    expect(await sort()).toEqual(["18.0-task-x", "17.0-fix-y", "ext-branch"]); // as tracked
+  });
+
+  it("My PRs only shows the tasks with a PR of the user", async () => {
+    app = await mount(infos({ 1: { mine: true }, 3: { mine: true }, 4: { mine: false } }));
+    await pickFilter("My PRs");
+    expect(groupNames()).toEqual(["18.0-task-x", "17.0-fix-y"]);
+    await pickFilter("All");
+    expect(groupNames()).toEqual(["18.0-task-x", "17.0-fix-y", "ext-branch"]);
+  });
+});
+
 describe("Reviews screen — external author", () => {
   it("marks a task with a PR opened from outside the organization", async () => {
     const prs = [
@@ -759,7 +853,7 @@ describe("Reviews screen — external author", () => {
     expect(groupHead("17.0-fix-y").querySelector(".rev-external")).toBeNull();
   });
 
-  it("hides the tasks with an external PR when External is unchecked", async () => {
+  it("External only shows the tasks with an external PR", async () => {
     const prs = [
       prWire("odoo/odoo", 1, "18.0-task-x"),
       prWire("odoo/enterprise", 2, "18.0-task-x", { external: true }),
@@ -767,13 +861,12 @@ describe("Reviews screen — external author", () => {
       prWire("other/lib", 4, "ext-branch"),
     ];
     app = await mount({ "/api/prs/info": { prs } });
-    const box = app.root.querySelector<HTMLInputElement>(".rev-chk input")!;
     const count = () => text(app.root.querySelector(".panel-inline-actions .sub"));
     expect(count()).toBe("4 PRs");
-    await click(box);
-    expect(groupNames()).toEqual(["17.0-fix-y", "ext-branch"]);
+    await pickFilter("External");
+    expect(groupNames()).toEqual(["18.0-task-x"]);
     expect(count()).toBe("2 PRs");
-    await click(box);
+    await pickFilter("All");
     expect(groupNames()).toEqual(["18.0-task-x", "17.0-fix-y", "ext-branch"]);
     expect(count()).toBe("4 PRs");
   });
@@ -1414,9 +1507,9 @@ describe("requested of you", () => {
       undefined,
       "eve is outside the organization",
     ]);
-    await click(app.root.querySelector<HTMLInputElement>(".rev-chk input")!);
+    await pickFilter("External");
     expect(app.root.querySelectorAll(".rq-card .rl-row")).toHaveLength(1);
-    expect(text(app.root.querySelector(".rq-card .rl-row"))).not.toContain("eve");
+    expect(text(app.root.querySelector(".rq-card .rl-row"))).toContain("eve");
   });
 
   it("asks the status of each requested PR on its own, so a slow one doesn't hold the others", async () => {

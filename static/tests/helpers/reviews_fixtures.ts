@@ -21,6 +21,7 @@ export const prWire = (github: string, number: number, branch: string, extra = {
   head_repo: `odoo-dev/${github.split("/")[1]}`,
   state: "open",
   draft: false,
+  author: "ann",
   ...extra,
 });
 

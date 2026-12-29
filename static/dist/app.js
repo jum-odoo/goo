@@ -2239,6 +2239,7 @@ var PullRequest = {
       branch: raw.branch || "",
       base: raw.base || "",
       headRepo: raw.head_repo || "",
+      author: raw.author || "",
       relation: raw.relation || "",
       // authored | head
       createdAt: raw.created_at || "",
@@ -6078,8 +6079,9 @@ var ReviewsPlugin = class extends Plugin {
     const have = this.prInfo();
     const todo = (pairs || []).filter((p) => {
       const k = `${p.github}#${p.number}`;
-      const closed = ["closed", "merged"].includes(have[k]?.state || "");
-      const stale = force || this._stale(k, k in have, closed);
+      const info = have[k];
+      const final = ["closed", "merged"].includes(info?.state || "") && info.author !== void 0;
+      const stale = force || this._stale(k, k in have, final);
       return stale && !this._pending.has(k);
     });
     if (!todo.length) return;
@@ -6436,6 +6438,12 @@ function versionRank(version) {
   if (match) return Number(match[1]) * 100 + Number(match[2]);
   return version ? 1e7 : 1e8;
 }
+function compareTasks({ key, dir }) {
+  const sign = dir === "asc" ? 1 : -1;
+  if (key === "updated") return (a, b) => (a.updated - b.updated) * sign;
+  return (a, b) => a.author && b.author ? a.author.localeCompare(b.author) * sign : Number(!a.author) - Number(!b.author);
+}
+var FORWARD_PORT_BOT = "fw-bot";
 function prRow({ github, number }, info, over = {}) {
   const id = prKey(github, number);
   const head = info?.branch || "";
@@ -6456,6 +6464,8 @@ function prRow({ github, number }, info, over = {}) {
     draft: !!info?.draft,
     conflicting: !!info?.conflicting,
     external: !!info?.external,
+    author: info?.author === FORWARD_PORT_BOT ? "" : info?.author || "",
+    mine: !!info?.mine,
     updated: info?.updated_at || "",
     ci: info?.ci?.checks || [],
     loaded: !!info,
@@ -6571,15 +6581,14 @@ var PrTasks = class {
   // the tasks whose previous PRs are shown
   loads = signal(0);
   // the screen's data loads in flight (spins + disables Refresh)
-  sortDir;
-  statusFilter;
-  // "" = all, "unmerged" = still in flight, or a StatusKey
+  sortBy;
+  filterBy;
   options;
   _inFlight = 0;
   constructor(options) {
     this.options = options;
-    this.sortDir = signal(options.sort || "");
-    this.statusFilter = signal(options.status || "");
+    this.sortBy = signal(options.sort);
+    this.filterBy = signal(options.filterBy || "");
     useEffect(() => {
       const pairs = this._forwardPorts().map(toRef);
       if (!pairs.length) return;
@@ -6601,9 +6610,8 @@ var PrTasks = class {
       if (group) group.push(row);
       else groups.set(row.branch, [row]);
     }
-    const tasks = [...groups].map(([key, tracked]) => this._task(key, tracked)).filter((task) => this._matchesStatus(task) && (this.options.filter?.(task) ?? true));
-    const dir = this.sortDir();
-    if (dir) tasks.sort((a, b) => (a.updated - b.updated) * (dir === "asc" ? 1 : -1));
+    const tasks = [...groups].map(([key, tracked]) => this._task(key, tracked)).filter((task) => this._matchesFilter(task));
+    for (const sort of [this.options.sort, this.sortBy()]) if (sort) tasks.sort(compareTasks(sort));
     return tasks;
   });
   rows = computed(
@@ -6631,6 +6639,7 @@ var PrTasks = class {
           const known = byId.get(id);
           if (known) {
             known.order = Math.max(known.order, i + 1);
+            if (!known.row.author) known.row = { ...known.row, author: row.author, mine: row.mine };
             continue;
           }
           const entry = {
@@ -6639,6 +6648,8 @@ var PrTasks = class {
               branch: key,
               version: fp.branch,
               forwardPort: true,
+              author: row.author,
+              mine: row.mine,
               reviewStatus: this.options.reviewStatus ? reviewStatus[id] : void 0,
               ...matrixMerged(pull) && { state: "merged" }
             })
@@ -6662,6 +6673,7 @@ var PrTasks = class {
       tracked,
       rows,
       folded: this._fold(key, rows),
+      author: rows.find((r) => r.author)?.author || "",
       updated: Math.max(...rows.map((r) => Date.parse(r.updated) || 0))
     };
   }
@@ -6678,13 +6690,15 @@ var PrTasks = class {
     });
     return [toggle, ...shown];
   }
-  // a task stays whole when ANY of its tracked rows has the status (or any row, its
-  // forward ports included, is still in flight)
-  _matchesStatus(task) {
-    const status = this.statusFilter();
-    if (!status) return true;
-    if (status === "unmerged") return task.rows.some((r) => !this._isDone(r));
-    return task.tracked.some((r) => this.statusOf(r) === status);
+  // a task stays whole when ANY of its tracked rows matches (or any row, its forward
+  // ports included, for "unmerged" and "mine")
+  _matchesFilter(task) {
+    const key = this.filterBy();
+    if (!key) return true;
+    if (key === "unmerged") return task.rows.some((r) => !this._isDone(r));
+    if (key === "mine") return task.rows.some((r) => r.mine);
+    if (key === "external") return task.tracked.some((r) => r.external);
+    return task.tracked.some((r) => this.statusOf(r) === key);
   }
   _isDone(row) {
     return ["closed", "merged"].includes(row.state) || isMerged(row, this.mbState(row));
@@ -6801,14 +6815,18 @@ var PrTasks = class {
   rowClass(row) {
     return row.previous ? "rev-fold" : this._runs().get(`${row.branch}|${row.id}`) || "";
   }
-  // the Last update header: latest first, oldest first, then the initial order
+  // a sortable header: latest / A first, then the other way around, then the initial order
   sort = {
-    key: () => this.sortDir() ? "updated" : "",
-    dir: () => this.sortDir(),
-    toggle: () => {
-      const dir = this.sortDir();
-      const initial = this.options.sort || "";
-      this.sortDir.set(dir === "desc" ? "asc" : dir === "asc" && !initial ? "" : "desc");
+    key: () => this.sortBy()?.key || "",
+    dir: () => this.sortBy()?.dir || "",
+    toggle: (name) => {
+      const key = name;
+      const first = key === "author" ? "asc" : "desc";
+      const current = this.sortBy();
+      if (current?.key !== key) this.sortBy.set({ key, dir: first });
+      else if (current.dir === first)
+        this.sortBy.set({ key, dir: first === "asc" ? "desc" : "asc" });
+      else this.sortBy.set(this.options.sort);
     }
   };
   _cell = (row) => ({ row, list: this });
@@ -6817,6 +6835,13 @@ var PrTasks = class {
     { name: "id", label: "ID", component: IdCell, cellProps: this._cell },
     { name: "title", label: "Title", component: TitleCell, cellProps: this._cell },
     { name: "branch", label: "Branch", component: BranchCell, cellProps: this._cell },
+    {
+      name: "author",
+      label: "Author",
+      class: "pr-author",
+      sortable: true,
+      get: (r) => r.author
+    },
     {
       name: "updated",
       label: "Last update",
@@ -6885,23 +6910,17 @@ var PrList = class extends Component {
     selection.set(next);
   }
 };
-var StatusFilter = class extends Component {
+var ListFilter = class extends Component {
   props = useProps({
-    list: t.any()
+    list: t.any(),
+    options: t.any(),
+    title: t.string()
   });
   static template = xml`
-    <select t-att-value="this.props.list.statusFilter()" title="filter by status"
-            t-on-change="ev => this.props.list.statusFilter.set(ev.target.value)">
-      <option value="">All</option>
-      <option value="unmerged">All (except merged)</option>
-      <option t-foreach="this.statuses" t-as="s" t-key="s[0]" t-att-value="s[0]" t-out="s[1].label"/>
+    <select t-att-value="this.props.list.filterBy()" t-att-title="this.props.title"
+            t-on-change="ev => this.props.list.filterBy.set(ev.target.value)">
+      <option t-foreach="this.props.options" t-as="o" t-key="o[0]" t-att-value="o[0]" t-out="o[1]"/>
     </select>`;
-  get statuses() {
-    const reviewed = this.props.list.options.reviewStatus;
-    return Object.entries(STATUS_META).filter(
-      ([key]) => reviewed || !["commented", "reviewed"].includes(key)
-    );
-  }
 };
 var RefreshControl = class extends Component {
   props = useProps({
@@ -7063,8 +7082,15 @@ async function pushBranchesDialog(code, dialogs, branches, { title, message, for
 // static/src/branches_screen/branches.ts
 var RECENTLY_CLOSED_MS = 30 * 24 * 3600 * 1e3;
 var localBranches = (task) => task.tracked.flatMap((r) => r.local || []);
+var FILTERS = [
+  ["", "All"],
+  ["unmerged", "All (except merged)"],
+  ...["to_review", "rplus", "staged", "error", "merged", "closed"].map(
+    (key) => [key, STATUS_META[key].label]
+  )
+];
 var BranchesScreen = class extends Component {
-  static components = { SearchBox, Panel, PrList, RefreshControl, StatusFilter };
+  static components = { SearchBox, Panel, PrList, RefreshControl, ListFilter };
   worktree = usePlugin(WorkspacePlugin);
   // "wt" badge on branches owned by a worktree
   server = usePlugin(ServerPlugin);
@@ -7085,7 +7111,7 @@ var BranchesScreen = class extends Component {
             <option value="">All repositories</option>
             <option t-foreach="this.repos" t-as="r" t-key="r" t-att-value="r" t-out="r"/>
           </select>
-          <StatusFilter list="this.list"/>
+          <ListFilter list="this.list" options="this.filters" title="'filter by status'"/>
         </t>
         <t t-set-slot="top-right">
           <RefreshControl at="this.code.at()" busy="this.code.loading() or this.list.loads() > 0" refresh="() => this.refresh()"/>
@@ -7106,6 +7132,7 @@ var BranchesScreen = class extends Component {
   code = usePlugin(CodePlugin);
   config = usePlugin(ConfigPlugin);
   dialogs = usePlugin(DialogPlugin);
+  filters = FILTERS;
   repoFilter = signal("");
   // "" = all repositories
   search = signal("");
@@ -7178,8 +7205,8 @@ var BranchesScreen = class extends Component {
   list = new PrTasks({
     tracked: () => this.allRows(),
     menu: (row) => this.rowActions(row),
-    sort: "desc",
-    status: "unmerged"
+    sort: { key: "updated", dir: "desc" },
+    filterBy: "unmerged"
   });
   setup() {
     this.code.load();
@@ -12288,6 +12315,14 @@ function taskClosed(rows, code) {
 // static/src/reviews_screen/reviews.ts
 var REQUEST_QUERY_KEY = "goo-review-requests-query";
 var DEFAULT_REQUEST_QUERY = "review-requested:@me state:open archived:false label:framework-js-review";
+var FILTERS2 = [
+  ["", "All"],
+  ["mine", "My PRs"],
+  ["commented", STATUS_META.commented.label],
+  ["to_review", STATUS_META.to_review.label],
+  ["error", STATUS_META.error.label],
+  ["external", "External"]
+];
 var UNTRACK_CLEANUP = "This also deletes the review workspace with its database, and the local branches whose commits are all on their PR.";
 function readRequestQuery() {
   try {
@@ -12304,7 +12339,7 @@ function parsePrRef(text) {
   return null;
 }
 var ReviewsScreen = class extends Component {
-  static components = { Panel, PrList, RecordList, RefreshControl, StatusFilter };
+  static components = { Panel, PrList, RecordList, RefreshControl, ListFilter };
   static template = xml`
     <section>
       <Panel title="'Reviews'">
@@ -12318,13 +12353,10 @@ var ReviewsScreen = class extends Component {
             <input type="text" t-att-value="this.addPrText()" autocomplete="off"
                    placeholder="PR URL or owner/repo#123"
                    t-on-input="ev => this.addPrText.set(ev.target.value)"/>
-            <button type="submit" class="pbtn">Add PR</button>
+            <button type="submit" class="pbtn" t-att-disabled="!this.addPrText().trim()">Add PR</button>
           </form>
           <span t-if="this.addPrNote()" class="dim rev-add-note" t-out="this.addPrNote()"/>
-          <StatusFilter list="this.list"/>
-          <label class="rev-chk" title="show the PRs opened from outside the organization">
-            <input type="checkbox" t-att-checked="this.showExternal()" t-on-change="() => this.showExternal.set(!this.showExternal())"/>External
-          </label>
+          <label class="rev-filter">Filter: <ListFilter list="this.list" options="this.filters" title="'filter'"/></label>
         </t>
         <t t-set-slot="top-right">
           <button t-if="this.closedTasks().length" class="pbtn danger" t-on-click="() => this.untrackAllClosed()">Untrack all closed (<t t-out="this.closedTasks().length"/>)</button>
@@ -12382,12 +12414,11 @@ var ReviewsScreen = class extends Component {
   claudeIcon = m(ICONS.claude);
   addPrText = signal("");
   addPrNote = signal("");
-  showExternal = signal(true);
-  // false hides the PRs opened from outside the organization
+  filters = FILTERS2;
   requestQuery = signal(readRequestQuery());
-  // the requested PRs the External checkbox lets through
+  // the requested PRs: only the external ones under the External filter
   visibleRequested = computed(
-    () => this.reviews.requested().filter((p) => this.showExternal() || !p.external)
+    () => this.reviews.requested().filter((p) => this.list.filterBy() !== "external" || p.external)
   );
   // the visible requested PRs not yet on the watchlist
   untrackedRequested = computed(() => {
@@ -12403,11 +12434,8 @@ var ReviewsScreen = class extends Component {
       (t2) => prRow(t2, prInfo[t2.id], { reviewStatus: reviewStatus[t2.id], important: !!t2.important })
     );
   });
-  // unchecking External hides a task as soon as one of its PRs is external (it
-  // carries the icon)
   list = new PrTasks({
     tracked: () => this.allRows(),
-    filter: (task) => this.showExternal() || !task.tracked.some((r) => r.external),
     menu: (row) => this.rowActions(row),
     reviewStatus: true
   });
@@ -12452,7 +12480,7 @@ var ReviewsScreen = class extends Component {
       rows.map((r) => r.id)
     );
   }
-  // the tracked PRs the filters (status, External) let through
+  // the tracked PRs the filter lets through
   get count() {
     const n = this.list.tasks().reduce((sum, task) => sum + task.tracked.length, 0);
     return `${n} PR${n === 1 ? "" : "s"}`;

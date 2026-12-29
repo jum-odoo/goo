@@ -60,6 +60,8 @@ class PullRequest:
     base: str = ""  # the target branch, e.g. "saas-19.2"
     head_repo: str = ""  # the "owner/name" repo `branch` lives in
     conflicting: bool = False  # GitHub says it conflicts with its base (tracked PRs only)
+    author: str = ""  # the GitHub login of who opened it
+    mine: bool = False  # opened by the authenticated user (tracked and head PRs only)
 
 
 # ─────────────────────────── Runtime snapshots ───────────────────────────────

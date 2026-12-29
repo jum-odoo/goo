@@ -78,6 +78,7 @@ _HEADS_PER_QUERY = 50
 _PR_FRAGMENT = (
     "fragment pr on PullRequest { number title body url state isDraft headRefName "
     "baseRefName headRepository { name } headRepositoryOwner { login } "
+    "author { login } viewerDidAuthor "
     "createdAt updatedAt commits(last: 1) { nodes { commit { statusCheckRollup { "
     "contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } "
     "... on StatusContext { context state targetUrl } } } } } } } }"
@@ -90,6 +91,11 @@ def _head_repo(pr: dict[str, Any]) -> str:
     owner = (pr.get("headRepositoryOwner") or {}).get("login")
     name = (pr.get("headRepository") or {}).get("name")
     return f"{owner}/{name}" if owner and name else ""
+
+
+def _author(pr: dict[str, Any]) -> str:
+    """The login of a PR's author, "" when their account was deleted."""
+    return (pr.get("author") or {}).get("login") or ""
 
 
 def _head_pr(gh_repo: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -119,6 +125,8 @@ def _head_pr(gh_repo: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
             created_at=pr.get("createdAt", ""),
             updated_at=pr.get("updatedAt", ""),
             ci=_ci_rollup(((rollup or {}).get("nodes")) or []),
+            author=_author(pr),
+            mine=bool(pr.get("viewerDidAuthor")),
         )
     )
 
@@ -175,7 +183,7 @@ class GitHubService:
                     "--limit",
                     "200",
                     "--json",
-                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
+                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,author",
                 ],
                 timeout=30,
             )
@@ -199,6 +207,7 @@ class GitHubService:
                             created_at=pr.get("createdAt", ""),
                             updated_at=pr.get("updatedAt", ""),
                             ci=_ci_rollup(pr.get("statusCheckRollup")),
+                            author=_author(pr),
                         )
                     )
                     for pr in json.loads(r.stdout)
@@ -338,7 +347,7 @@ class GitHubService:
                     "--repo",
                     gh_repo,
                     "--json",
-                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable",
+                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable,author",
                 ],
                 timeout=30,
             )
@@ -347,6 +356,7 @@ class GitHubService:
             pr = json.loads(r.stdout)
         except (FileNotFoundError, subprocess.TimeoutExpired, json.JSONDecodeError):
             return None
+        author = _author(pr)
         return asdict(
             PullRequest(
                 github=gh_repo,
@@ -365,6 +375,8 @@ class GitHubService:
                 updated_at=pr.get("updatedAt", ""),
                 ci=_ci_rollup(pr.get("statusCheckRollup")),
                 external=self._is_external(gh_repo, number),
+                author=author,
+                mine=bool(author) and author == self._me(),
             )
         )
 

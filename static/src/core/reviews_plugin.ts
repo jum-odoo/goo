@@ -96,8 +96,10 @@ export class ReviewsPlugin extends Plugin {
     const have = this.prInfo();
     const todo = (pairs || []).filter((p) => {
       const k = `${p.github}#${p.number}`;
-      const closed = ["closed", "merged"].includes(have[k]?.state || "");
-      const stale = force || this._stale(k, k in have, closed);
+      const info = have[k];
+      // an info cached without its author is incomplete: not final
+      const final = ["closed", "merged"].includes(info?.state || "") && info.author !== undefined;
+      const stale = force || this._stale(k, k in have, final);
       return stale && !this._pending.has(k);
     });
     if (!todo.length) return;

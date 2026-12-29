@@ -15,12 +15,13 @@ import { RouterPlugin } from "../core/router_plugin.ts";
 import { WorkspacePlugin } from "../core/workspace_plugin.ts";
 import { ClaudePlugin } from "../workspaces_screen/claude_plugin.ts";
 import {
+  ListFilter,
   openActionMenu,
   PrList,
   prRow,
   PrTasks,
   RefreshControl,
-  StatusFilter,
+  STATUS_META,
 } from "../core/pr_list.ts";
 import { ReviewsPlugin, type BranchRef } from "../core/reviews_plugin.ts";
 import { ReviewPanel } from "./review_panel.ts";
@@ -36,7 +37,7 @@ import {
   syncReviewWorktree,
   REVIEW_CATEGORY,
 } from "../workspaces_screen/dialogs.ts";
-import type { PrRow, PrTask } from "../core/pr_list.ts";
+import type { FilterOption, PrRow, PrTask } from "../core/pr_list.ts";
 import type { RequestedPr } from "../core/reviews_plugin.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { RepoConfig, WorkspaceConfig } from "../core/config.ts";
@@ -50,6 +51,15 @@ type RepoTarget = PrTarget & { repo: RepoConfig };
 const REQUEST_QUERY_KEY = "goo-review-requests-query";
 const DEFAULT_REQUEST_QUERY =
   "review-requested:@me state:open archived:false label:framework-js-review";
+
+const FILTERS: FilterOption[] = [
+  ["", "All"],
+  ["mine", "My PRs"],
+  ["commented", STATUS_META.commented.label],
+  ["to_review", STATUS_META.to_review.label],
+  ["error", STATUS_META.error.label],
+  ["external", "External"],
+];
 
 // the untrack dialogs' warning about what _cleanUpUntracked deletes
 const UNTRACK_CLEANUP =
@@ -74,7 +84,7 @@ export function parsePrRef(text: string): PrRef | null {
 }
 
 export class ReviewsScreen extends Component {
-  static components = { Panel, PrList, RecordList, RefreshControl, StatusFilter };
+  static components = { Panel, PrList, RecordList, RefreshControl, ListFilter };
   static template = xml`
     <section>
       <Panel title="'Reviews'">
@@ -88,13 +98,10 @@ export class ReviewsScreen extends Component {
             <input type="text" t-att-value="this.addPrText()" autocomplete="off"
                    placeholder="PR URL or owner/repo#123"
                    t-on-input="ev => this.addPrText.set(ev.target.value)"/>
-            <button type="submit" class="pbtn">Add PR</button>
+            <button type="submit" class="pbtn" t-att-disabled="!this.addPrText().trim()">Add PR</button>
           </form>
           <span t-if="this.addPrNote()" class="dim rev-add-note" t-out="this.addPrNote()"/>
-          <StatusFilter list="this.list"/>
-          <label class="rev-chk" title="show the PRs opened from outside the organization">
-            <input type="checkbox" t-att-checked="this.showExternal()" t-on-change="() => this.showExternal.set(!this.showExternal())"/>External
-          </label>
+          <label class="rev-filter">Filter: <ListFilter list="this.list" options="this.filters" title="'filter'"/></label>
         </t>
         <t t-set-slot="top-right">
           <button t-if="this.closedTasks().length" class="pbtn danger" t-on-click="() => this.untrackAllClosed()">Untrack all closed (<t t-out="this.closedTasks().length"/>)</button>
@@ -153,12 +160,12 @@ export class ReviewsScreen extends Component {
   claudeIcon = m(ICONS.claude);
   addPrText = signal("");
   addPrNote = signal("");
-  showExternal = signal(true); // false hides the PRs opened from outside the organization
+  filters = FILTERS;
   requestQuery = signal(readRequestQuery());
 
-  // the requested PRs the External checkbox lets through
+  // the requested PRs: only the external ones under the External filter
   visibleRequested = computed((): RequestedPr[] =>
-    this.reviews.requested().filter((p) => this.showExternal() || !p.external),
+    this.reviews.requested().filter((p) => this.list.filterBy() !== "external" || p.external),
   );
 
   // the visible requested PRs not yet on the watchlist
@@ -177,11 +184,8 @@ export class ReviewsScreen extends Component {
     );
   });
 
-  // unchecking External hides a task as soon as one of its PRs is external (it
-  // carries the icon)
   list = new PrTasks({
     tracked: () => this.allRows(),
-    filter: (task) => this.showExternal() || !task.tracked.some((r) => r.external),
     menu: (row) => this.rowActions(row),
     reviewStatus: true,
   });
@@ -237,7 +241,7 @@ export class ReviewsScreen extends Component {
     );
   }
 
-  // the tracked PRs the filters (status, External) let through
+  // the tracked PRs the filter lets through
   get count(): string {
     const n = this.list.tasks().reduce((sum, task) => sum + task.tracked.length, 0);
     return `${n} PR${n === 1 ? "" : "s"}`;

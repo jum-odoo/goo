@@ -4,7 +4,7 @@
 // per forward port fw-bot opened for it, its previous versions folded.
 //
 // Each screen builds a `PrTasks` (the view model) from the rows it tracks, and
-// renders it with `PrList` (the table), `StatusFilter` and `RefreshControl`. Only
+// renders it with `PrList` (the table), `ListFilter` and `RefreshControl`. Only
 // the rows, the row menu's own actions and the group header's controls differ.
 
 import { Component, computed, signal, t, useEffect, usePlugin, useProps, xml } from "@odoo/owl";
@@ -58,6 +58,8 @@ export interface PrRow {
   draft: boolean;
   conflicting: boolean; // GitHub says the PR conflicts with its base
   external: boolean; // authored by someone outside the repo's org
+  author: string; // who opened it, or the PR it forward-ports ("" until known)
+  mine: boolean; // that author is the user
   updated: string; // last update, ISO ("" until known)
   ci: CiCheck[];
   loaded: boolean;
@@ -74,20 +76,27 @@ export interface PrTask {
   tracked: PrRow[]; // the screen's own rows
   rows: PrRow[]; // the same + the forward ports, by version then repo
   folded: PrRow[]; // `rows`, the previous pull requests behind a toggle row
+  author: string; // the first known one across its rows
   updated: number; // the latest update (ms) across its rows
 }
 
 export type StatusKey =
   "merged" | "closed" | "error" | "staged" | "rplus" | "reviewed" | "commented" | "to_review";
 
-type SortDir = "" | "asc" | "desc"; // "": the order of the tracked rows
+// "" = all, "unmerged" = still in flight, "mine" / "external" = by author, or a status
+type FilterKey = "" | "unmerged" | "mine" | "external" | StatusKey;
+export type FilterOption = [FilterKey, string]; // its value and label
+
+interface TaskSort {
+  key: "author" | "updated"; // the sorted column
+  dir: "asc" | "desc";
+}
 
 interface PrTasksOptions {
   tracked: () => PrRow[];
   menu: (row: PrRow) => MenuAction[]; // the screen's own row actions
-  filter?: (task: PrTask) => boolean;
-  sort?: SortDir; // the initial order
-  status?: string; // the initial status filter
+  sort?: TaskSort; // the initial order (default: the order of the tracked rows)
+  filterBy?: FilterKey; // the initial filter
   reviewStatus?: boolean; // whether the rows tell if the user reviewed them
 }
 
@@ -163,6 +172,19 @@ export function versionRank(version: string): number {
   return version ? 1e7 : 1e8;
 }
 
+// tasks without a known author come last, whichever the direction
+function compareTasks({ key, dir }: TaskSort): (a: PrTask, b: PrTask) => number {
+  const sign = dir === "asc" ? 1 : -1;
+  if (key === "updated") return (a, b) => (a.updated - b.updated) * sign;
+  return (a, b) =>
+    a.author && b.author
+      ? a.author.localeCompare(b.author) * sign
+      : Number(!a.author) - Number(!b.author);
+}
+
+// the account opening the forward ports, never their actual author
+const FORWARD_PORT_BOT = "fw-bot";
+
 // the row of a PR, from its info once fetched
 export function prRow(
   { github, number }: PrRef,
@@ -188,6 +210,8 @@ export function prRow(
     draft: !!info?.draft,
     conflicting: !!info?.conflicting,
     external: !!info?.external,
+    author: info?.author === FORWARD_PORT_BOT ? "" : info?.author || "",
+    mine: !!info?.mine,
     updated: info?.updated_at || "",
     ci: info?.ci?.checks || [],
     loaded: !!info,
@@ -333,15 +357,15 @@ export class PrTasks {
   stages = usePlugin(TasksPlugin);
   expanded = signal<Set<string>>(new Set()); // the tasks whose previous PRs are shown
   loads = signal(0); // the screen's data loads in flight (spins + disables Refresh)
-  sortDir: Signal<SortDir>;
-  statusFilter: Signal<string>; // "" = all, "unmerged" = still in flight, or a StatusKey
+  sortBy: Signal<TaskSort | undefined>;
+  filterBy: Signal<FilterKey>;
   options: PrTasksOptions;
   _inFlight = 0;
 
   constructor(options: PrTasksOptions) {
     this.options = options;
-    this.sortDir = signal<SortDir>(options.sort || "");
-    this.statusFilter = signal(options.status || "");
+    this.sortBy = signal<TaskSort | undefined>(options.sort);
+    this.filterBy = signal<FilterKey>(options.filterBy || "");
     // once a tracked PR's forward-port matrix is known, fetch the info and status of
     // the PRs it names (re-runs as the matrix fills in, e.g. a forward port opens later)
     useEffect(() => {
@@ -368,9 +392,9 @@ export class PrTasks {
     }
     const tasks = [...groups]
       .map(([key, tracked]) => this._task(key, tracked))
-      .filter((task) => this._matchesStatus(task) && (this.options.filter?.(task) ?? true));
-    const dir = this.sortDir();
-    if (dir) tasks.sort((a, b) => (a.updated - b.updated) * (dir === "asc" ? 1 : -1));
+      .filter((task) => this._matchesFilter(task));
+    // the initial order first: it's the one kept among equals
+    for (const sort of [this.options.sort, this.sortBy()]) if (sort) tasks.sort(compareTasks(sort));
     return tasks;
   });
 
@@ -402,6 +426,7 @@ export class PrTasks {
           const known = byId.get(id);
           if (known) {
             known.order = Math.max(known.order, i + 1);
+            if (!known.row.author) known.row = { ...known.row, author: row.author, mine: row.mine };
             continue;
           }
           const entry = {
@@ -410,6 +435,8 @@ export class PrTasks {
               branch: key,
               version: fp.branch,
               forwardPort: true,
+              author: row.author,
+              mine: row.mine,
               reviewStatus: this.options.reviewStatus ? reviewStatus[id] : undefined,
               ...(matrixMerged(pull) && { state: "merged" }),
             }),
@@ -438,6 +465,7 @@ export class PrTasks {
       tracked,
       rows,
       folded: this._fold(key, rows),
+      author: rows.find((r) => r.author)?.author || "",
       updated: Math.max(...rows.map((r) => Date.parse(r.updated) || 0)),
     };
   }
@@ -459,13 +487,15 @@ export class PrTasks {
     return [toggle, ...shown];
   }
 
-  // a task stays whole when ANY of its tracked rows has the status (or any row, its
-  // forward ports included, is still in flight)
-  _matchesStatus(task: PrTask): boolean {
-    const status = this.statusFilter();
-    if (!status) return true;
-    if (status === "unmerged") return task.rows.some((r) => !this._isDone(r));
-    return task.tracked.some((r) => this.statusOf(r) === status);
+  // a task stays whole when ANY of its tracked rows matches (or any row, its forward
+  // ports included, for "unmerged" and "mine")
+  _matchesFilter(task: PrTask): boolean {
+    const key = this.filterBy();
+    if (!key) return true;
+    if (key === "unmerged") return task.rows.some((r) => !this._isDone(r));
+    if (key === "mine") return task.rows.some((r) => r.mine);
+    if (key === "external") return task.tracked.some((r) => r.external);
+    return task.tracked.some((r) => this.statusOf(r) === key);
   }
 
   _isDone(row: PrRow): boolean {
@@ -607,14 +637,18 @@ export class PrTasks {
     return row.previous ? "rev-fold" : this._runs().get(`${row.branch}|${row.id}`) || "";
   }
 
-  // the Last update header: latest first, oldest first, then the initial order
+  // a sortable header: latest / A first, then the other way around, then the initial order
   sort = {
-    key: () => (this.sortDir() ? "updated" : ""),
-    dir: () => this.sortDir(),
-    toggle: () => {
-      const dir = this.sortDir();
-      const initial = this.options.sort || "";
-      this.sortDir.set(dir === "desc" ? "asc" : dir === "asc" && !initial ? "" : "desc");
+    key: () => this.sortBy()?.key || "",
+    dir: () => this.sortBy()?.dir || "",
+    toggle: (name: string) => {
+      const key = name as TaskSort["key"]; // the sortable columns' names
+      const first = key === "author" ? "asc" : "desc";
+      const current = this.sortBy();
+      if (current?.key !== key) this.sortBy.set({ key, dir: first });
+      else if (current.dir === first)
+        this.sortBy.set({ key, dir: first === "asc" ? "desc" : "asc" });
+      else this.sortBy.set(this.options.sort);
     },
   };
 
@@ -624,6 +658,13 @@ export class PrTasks {
     { name: "id", label: "ID", component: IdCell, cellProps: this._cell },
     { name: "title", label: "Title", component: TitleCell, cellProps: this._cell },
     { name: "branch", label: "Branch", component: BranchCell, cellProps: this._cell },
+    {
+      name: "author",
+      label: "Author",
+      class: "pr-author",
+      sortable: true,
+      get: (r) => r.author,
+    },
     {
       name: "updated",
       label: "Last update",
@@ -704,26 +745,19 @@ export class PrList extends Component {
   }
 }
 
-// The status filter: every status the list can show
-export class StatusFilter extends Component {
+// The list's filter: the given [value, label] choices, among those PrTasks.filterBy takes
+export class ListFilter extends Component {
   props = useProps({
     list: t.any() as Type<PrTasks>,
+    options: t.any() as Type<FilterOption[]>,
+    title: t.string(),
   });
 
   static template = xml`
-    <select t-att-value="this.props.list.statusFilter()" title="filter by status"
-            t-on-change="ev => this.props.list.statusFilter.set(ev.target.value)">
-      <option value="">All</option>
-      <option value="unmerged">All (except merged)</option>
-      <option t-foreach="this.statuses" t-as="s" t-key="s[0]" t-att-value="s[0]" t-out="s[1].label"/>
+    <select t-att-value="this.props.list.filterBy()" t-att-title="this.props.title"
+            t-on-change="ev => this.props.list.filterBy.set(ev.target.value)">
+      <option t-foreach="this.props.options" t-as="o" t-key="o[0]" t-att-value="o[0]" t-out="o[1]"/>
     </select>`;
-
-  get statuses(): [string, { label: string }][] {
-    const reviewed = this.props.list.options.reviewStatus;
-    return Object.entries(STATUS_META).filter(
-      ([key]) => reviewed || !["commented", "reviewed"].includes(key),
-    );
-  }
 }
 
 // The "updated…" stamp and the Refresh button, spinning while `busy`

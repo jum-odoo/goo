@@ -23,7 +23,7 @@ describe("ReviewsPlugin.loadPrInfo", () => {
   it("re-asks a cached open PR once per session, a cached closed one only on force", async () => {
     await cachePut("oo-reviews-pr-info", {
       "odoo/odoo#1": { github: "odoo/odoo", number: 1, state: "open", title: "old" },
-      "odoo/odoo#2": { github: "odoo/odoo", number: 2, state: "closed" },
+      "odoo/odoo#2": { github: "odoo/odoo", number: 2, state: "closed", author: "bob" },
     });
     const plugin = makePlugin();
     plugin.setup();
@@ -44,6 +44,21 @@ describe("ReviewsPlugin.loadPrInfo", () => {
     expect(cached!["odoo/odoo#1"].title).toBe("new");
     await plugin.loadPrInfo(pairs, true);
     expect(JSON.parse(vi.mocked(fetch).mock.calls[1][1]!.body as string).prs).toEqual(pairs);
+  });
+
+  it("re-asks once a closed PR cached without its author", async () => {
+    const pr = { github: "odoo/odoo", number: 2, state: "closed" };
+    await cachePut("oo-reviews-pr-info", { "odoo/odoo#2": pr });
+    const plugin = makePlugin();
+    plugin.setup();
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ prs: [{ ...pr, author: "bob" }] }),
+    } as Response);
+    await plugin.loadPrInfo([pr]);
+    await plugin.loadPrInfo([pr]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(plugin.prInfo()["odoo/odoo#2"].author).toBe("bob");
   });
 
   it("force=true re-asks an already-held pair", async () => {

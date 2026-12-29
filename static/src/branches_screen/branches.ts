@@ -17,13 +17,20 @@ import { ServerPlugin } from "../core/server_plugin.ts";
 import { WorkspacePlugin, cascadeRemoveDescendants } from "../core/workspace_plugin.ts";
 import { SearchBox } from "../core/common.ts";
 import { Panel } from "../core/panel.ts";
-import { PrList, prRow, PrTasks, RefreshControl, StatusFilter } from "../core/pr_list.ts";
+import {
+  ListFilter,
+  PrList,
+  prRow,
+  PrTasks,
+  RefreshControl,
+  STATUS_META,
+} from "../core/pr_list.ts";
 import { CommitsDialog, pushBranchesDialog } from "../core/dialogs.ts";
 import type { PullRequest } from "../core/models.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { DialogField } from "../core/dialog_plugin.ts";
 import type { MenuAction } from "../core/menus.ts";
-import type { LocalBranch, PrRow, PrTask } from "../core/pr_list.ts";
+import type { FilterOption, LocalBranch, PrRow, PrTask } from "../core/pr_list.ts";
 
 // how long a PR closed on GitHub is followed on mergebot, for the forward ports still
 // in flight after it merged
@@ -31,8 +38,17 @@ const RECENTLY_CLOSED_MS = 30 * 24 * 3600 * 1000;
 
 const localBranches = (task: PrTask): LocalBranch[] => task.tracked.flatMap((r) => r.local || []);
 
+// the list has no review status, hence neither "Reviewed" nor "Commented"
+const FILTERS: FilterOption[] = [
+  ["", "All"],
+  ["unmerged", "All (except merged)"],
+  ...(["to_review", "rplus", "staged", "error", "merged", "closed"] as const).map(
+    (key): FilterOption => [key, STATUS_META[key].label],
+  ),
+];
+
 export class BranchesScreen extends Component {
-  static components = { SearchBox, Panel, PrList, RefreshControl, StatusFilter };
+  static components = { SearchBox, Panel, PrList, RefreshControl, ListFilter };
   worktree = usePlugin(WorkspacePlugin); // "wt" badge on branches owned by a worktree
   server = usePlugin(ServerPlugin);
   static template = xml`
@@ -52,7 +68,7 @@ export class BranchesScreen extends Component {
             <option value="">All repositories</option>
             <option t-foreach="this.repos" t-as="r" t-key="r" t-att-value="r" t-out="r"/>
           </select>
-          <StatusFilter list="this.list"/>
+          <ListFilter list="this.list" options="this.filters" title="'filter by status'"/>
         </t>
         <t t-set-slot="top-right">
           <RefreshControl at="this.code.at()" busy="this.code.loading() or this.list.loads() > 0" refresh="() => this.refresh()"/>
@@ -74,6 +90,7 @@ export class BranchesScreen extends Component {
   code = usePlugin(CodePlugin);
   config = usePlugin(ConfigPlugin);
   dialogs = usePlugin(DialogPlugin);
+  filters = FILTERS;
   repoFilter = signal(""); // "" = all repositories
   search = signal("");
   selected = signal(new Set<string>()); // branch names ticked for batch actions
@@ -149,8 +166,8 @@ export class BranchesScreen extends Component {
   list = new PrTasks({
     tracked: () => this.allRows(),
     menu: (row) => this.rowActions(row),
-    sort: "desc",
-    status: "unmerged",
+    sort: { key: "updated", dir: "desc" },
+    filterBy: "unmerged",
   });
 
   setup(): void {

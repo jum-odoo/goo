@@ -2921,6 +2921,21 @@ a.dash-ci:hover {
   border-radius: 6px;
   padding: 5px 8px;
 }
+.rev-add .pbtn,
+.rev-add .pbtn:hover:not(:disabled) {
+  color: var(--l-green);
+  border-color: var(--l-green);
+}
+.rev-add .pbtn:hover:not(:disabled) {
+  background: var(--l-green-bg);
+}
+.rev-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--l-text-mid);
+}
 .content.br-fill > .rq-card {
   flex: none;
   max-height: 40%;
@@ -2934,14 +2949,14 @@ a.dash-ci:hover {
   table-layout: fixed;
 }
 /* the PR list of Branches & PRs and Reviews (core/pr_list.ts: version, ID, title,
-   branch, last update, status + CI, kebab), laid out as a grid (rows and groups
+   branch, author, last update, status + CI, kebab), laid out as a grid (rows and groups
    flattened with display: contents): every column fits its widest content but title
    and branch, which split the room left. */
 .pr-list .rl-table {
   display: grid;
   grid-template-columns:
     max-content max-content minmax(0, 1fr) minmax(0, 1fr)
-    max-content max-content max-content;
+    max-content max-content max-content max-content;
 }
 .pr-list .rl-table :is(thead, tbody, tr) {
   display: contents;
@@ -2957,7 +2972,7 @@ a.dash-ci:hover {
 .pr-list .rl-row td:last-child {
   justify-content: flex-end;
 }
-.pr-list td.pr-updated {
+.pr-list td:is(.pr-author, .pr-updated) {
   font-size: 12.5px;
   color: var(--l-text-dim);
 }
@@ -3679,20 +3694,58 @@ a.dash-ci:hover {
 .assets-copy:hover {
   color: var(--l-accent);
 }
-/* js / css include toggles in the Assets control panel */
-.assets-chk,
-.rev-chk {
+/* js / css / other include checkboxes in the Assets control panel */
+.assets-chk {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: 0.13s;
   color: var(--l-text-mid);
   cursor: pointer;
   user-select: none;
 }
-.assets-chk input,
-.rev-chk input {
+.assets-chk:hover {
+  color: var(--l-text);
+}
+.assets-chk input {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--l-text-faint);
+  border-radius: 5px;
+  background: var(--l-card);
   cursor: pointer;
+  transition: 0.13s;
+}
+/* the check mark: two sides of a rotated box */
+.assets-chk input::before {
+  content: "";
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid var(--l-card);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) scale(0);
+  transition: transform 0.13s;
+}
+.assets-chk:hover input {
+  border-color: var(--l-accent);
+}
+.assets-chk input:checked {
+  border-color: var(--l-accent);
+  background: var(--l-accent);
+}
+.assets-chk input:checked::before {
+  transform: rotate(45deg) scale(1);
+}
+.assets-chk input:focus-visible {
+  outline: 2px solid var(--l-accent-line);
+  outline-offset: 2px;
 }
 /* clickable bundle name → opens the per-file analysis view */
 .assets-name {

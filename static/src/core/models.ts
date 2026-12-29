@@ -38,6 +38,8 @@ export interface PullRequestWire {
   base?: string; // the target branch
   head_repo?: string; // the "owner/name" repo the head branch lives in
   conflicting?: boolean; // tracked PRs: GitHub says it conflicts with its base
+  author?: string; // who opened it (GitHub login)
+  mine?: boolean; // tracked and head PRs: opened by the authenticated user
 }
 
 // the normalized client-side PR (PullRequest.from)
@@ -52,6 +54,7 @@ export interface PullRequest {
   branch: string;
   base: string; // the target branch
   headRepo: string; // the "owner/name" repo the head branch lives in
+  author: string; // who opened it (GitHub login)
   relation: string; // authored | head
   createdAt: string;
   updatedAt: string;
@@ -76,6 +79,7 @@ export const PullRequest = {
       branch: raw.branch || "",
       base: raw.base || "",
       headRepo: raw.head_repo || "",
+      author: raw.author || "",
       relation: raw.relation || "", // authored | head
       createdAt: raw.created_at || "",
       updatedAt: raw.updated_at || "",

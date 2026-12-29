@@ -1126,7 +1126,7 @@ class GitHubServiceTest(unittest.TestCase):
             '[{"number": 5, "title": "t", "body": "fix\\n\\ntask-123", "url": "u",'
             ' "state": "OPEN", "isDraft": false,'
             ' "headRefName": "br", "baseRefName": "18.0", "headRepository": {"name": "odoo"},'
-            ' "headRepositoryOwner": {"login": "odoo-dev"},'
+            ' "headRepositoryOwner": {"login": "odoo-dev"}, "author": {"login": "me"},'
             ' "updatedAt": "x", "statusCheckRollup": ['
             '{"context": "ci/runbot", "state": "SUCCESS", "targetUrl": "ru"},'
             '{"context": "ci/style", "state": "FAILURE", "targetUrl": "su"}]}]'
@@ -1143,6 +1143,7 @@ class GitHubServiceTest(unittest.TestCase):
         self.assertEqual(pr["github"], "odoo/odoo")
         self.assertEqual(pr["branch"], "br")  # headRefName → branch
         self.assertEqual((pr["base"], pr["head_repo"]), ("18.0", "odoo-dev/odoo"))
+        self.assertEqual(pr["author"], "me")
         self.assertEqual(pr["state"], "open")  # OPEN → open
         self.assertFalse(pr["draft"])  # isDraft → draft
         self.assertEqual(pr["updated_at"], "x")  # snake_case on the wire
@@ -1183,6 +1184,8 @@ class GitHubServiceTest(unittest.TestCase):
                                     "baseRefName": "19.0",
                                     "headRepository": {"name": "odoo"},
                                     "headRepositoryOwner": {"login": "odoo-dev"},
+                                    "author": {"login": "me"},
+                                    "viewerDidAuthor": True,
                                     "createdAt": "b",
                                     "updatedAt": "2026-02-01T00:00:00Z",
                                     "commits": {
@@ -1226,6 +1229,7 @@ class GitHubServiceTest(unittest.TestCase):
         self.assertEqual(pr["relation"], "head")
         self.assertEqual(pr["branch"], "br-fw")
         self.assertEqual((pr["base"], pr["head_repo"]), ("19.0", "odoo-dev/odoo"))
+        self.assertEqual((pr["author"], pr["mine"]), ("me", True))
         self.assertEqual(pr["state"], "open")
         self.assertEqual((pr["ci"]["overall"], pr["ci"]["runbot"]), ("failure", "success"))
 
@@ -1384,7 +1388,7 @@ class GitHubServiceTest(unittest.TestCase):
                 "--repo",
                 "odoo/odoo",
                 "--json",
-                "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable",
+                "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable,author",
             ],
         )
 
@@ -1399,6 +1403,20 @@ class GitHubServiceTest(unittest.TestCase):
             svc = services.GitHubService(io, TTLCache(ttl=0))
             pr = svc.pr_infos([{"github": "odoo/odoo", "number": 1}])[0]
             self.assertEqual(pr["conflicting"], conflicting)
+
+    def test_pr_infos_tells_the_author_and_whether_its_the_user(self):
+        for author, login, mine in (
+            ('{"login": "me"}', "me", True),
+            ('{"login": "bob"}', "bob", False),
+            ("null", "", False),  # deleted account
+        ):
+            payload = f'{{"number": 1, "title": "t", "state": "OPEN", "author": {author}}}'
+            io = FakeIO(
+                run_result=completed(stdout=payload), runs={"api user": completed(stdout="me\n")}
+            )
+            svc = services.GitHubService(io, TTLCache(ttl=0))
+            pr = svc.pr_infos([{"github": "odoo/odoo", "number": 1}])[0]
+            self.assertEqual((pr["author"], pr["mine"]), (login, mine))
 
     def test_pr_infos_external_only_for_non_members(self):
         payload = '{"number": 1, "title": "t", "url": "u", "state": "OPEN", "isDraft": false}'

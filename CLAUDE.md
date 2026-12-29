@@ -101,7 +101,7 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
     `terminal.ts`, `recordset.ts` (the generic `RecordList` — flat or grouped-by-field with
     group-header slot/actions, collapsible groups, rich `component` cells), `pr_list.ts`
     (the PR list Branches & PRs and Reviews share: rows per task with their forward ports,
-    columns, status filter, Refresh, row links — a screen only supplies its rows and own
+    columns, filter, Refresh, row links — a screen only supplies its rows and own
     actions), `panel.ts` (the shared screen-header `Panel`, title + five
     slots: title-extra/top-middle/top-right/bottom-left/bottom-right), the `event_log.ts` panel,
     and `app.ts` = `Topbar`/`Sidebar`/

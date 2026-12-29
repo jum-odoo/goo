@@ -21,6 +21,7 @@ describe("PullRequest.from", () => {
       branch: "master-x-jpp",
       base: "master",
       head_repo: "odoo-dev/odoo",
+      author: "jpp",
       relation: "authored",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
@@ -37,6 +38,7 @@ describe("PullRequest.from", () => {
       branch: "master-x-jpp",
       base: "master",
       headRepo: "odoo-dev/odoo",
+      author: "jpp",
       relation: "authored",
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-02T00:00:00Z",
@@ -55,6 +57,7 @@ describe("PullRequest.from", () => {
     expect(pr.branch).toBe("");
     expect(pr.base).toBe("");
     expect(pr.headRepo).toBe("");
+    expect(pr.author).toBe("");
     expect(pr.relation).toBe("");
     expect(pr.createdAt).toBe("");
     expect(pr.updatedAt).toBe("");

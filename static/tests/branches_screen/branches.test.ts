@@ -134,7 +134,7 @@ async function setSelect(sel: HTMLSelectElement, value: string): Promise<void> {
 
 // a row's Version / ID / Title / Branch / Status cells, as text
 const cols = (row: HTMLElement): string[] =>
-  [...row.querySelectorAll("td:not(.pr-updated)")]
+  [...row.querySelectorAll("td:not(.pr-author, .pr-updated)")]
     .slice(0, 5)
     .map((td) => td.textContent?.trim() ?? "");
 
@@ -406,6 +406,42 @@ describe("Branches & PRs screen — listing", () => {
     header.click();
     await app.settle();
     expect(groupNames()).toEqual(["local-only", "feat-a", "remote-only", "master"]);
+  });
+
+  it("shows and sorts by author, equal ones latest first, then back to the initial order", async () => {
+    app = await mount({
+      "/api/prs": {
+        repos: [
+          {
+            id: "community",
+            github: "odoo/odoo",
+            prs: [
+              pr("odoo/odoo", 101, "feat-a", { author: "me", updated_at: iso(4) }),
+              pr("odoo/odoo", 202, "remote-only", { author: "me", updated_at: iso(3) }),
+              pr("odoo/odoo", 203, "colleague", { author: "Ann", updated_at: iso(9) }),
+              pr("odoo/odoo", 204, "port", { author: "fw-bot", updated_at: iso(8) }),
+            ],
+          },
+        ],
+      },
+    });
+    const author = (name: string) =>
+      groupRows(name).map((r) => r.querySelector(".pr-author")?.textContent);
+    expect(author("feat-a")).toEqual(["me", "—"]); // the enterprise branch has no PR
+    expect(author("port")).toEqual(["—"]);
+    const initial = groupNames();
+    const sort = async () => {
+      [...app.root.querySelectorAll<HTMLElement>("th")]
+        .find((th) => th.textContent?.includes("Author"))!
+        .click();
+      await app.settle();
+      return groupNames();
+    };
+    const mine = initial.filter((name) => ["feat-a", "remote-only"].includes(name));
+    const unknown = initial.filter((name) => !["colleague", ...mine].includes(name));
+    expect(await sort()).toEqual(["colleague", ...mine, ...unknown]);
+    expect(await sort()).toEqual([...mine, "colleague", ...unknown]);
+    expect(await sort()).toEqual(initial);
   });
 
   it("Refresh reloads with the cache bypassed", async () => {
