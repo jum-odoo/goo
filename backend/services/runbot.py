@@ -370,7 +370,7 @@ class MergebotService:
                 # 404 — the repo may genuinely not be on mergebot, OR the PR is just
                 # too fresh to be indexed (a new PR appears within minutes). Report it
                 # for this batch's unsupported bookkeeping, but drop the cache entry:
-                # pinning the blank for the full TTL (8h) would hide the real state
+                # pinning the blank for the full TTL would hide the real state
                 # long after mergebot picks the PR up. Callers dedup per session, so
                 # the re-asks stay cheap.
                 self.cache.invalidate(key)

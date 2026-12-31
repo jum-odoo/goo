@@ -1010,7 +1010,7 @@ class WorkspaceManager:
 BUS = EventBus()
 WORKSPACES = WorkspaceManager(BUS)
 # services layer over the IO seam (effects): external state fetched + parsed +
-# cached server-side. TTLs: PRs 10 min, runbot/mergebot 5 min, databases 1 min.
+# cached server-side. TTLs: PRs 10 min, runbot 5 min, mergebot 15 min, databases 1 min.
 # A `refresh` flag on the read endpoints bypasses the cache (the UI's manual Refresh).
 GITHUB = services.GitHubService(effects, TTLCache(600))
 RUNBOT = services.RunbotService(effects, TTLCache(300))
@@ -1020,7 +1020,7 @@ TASKS = services.TaskService(effects)
 # written to config.json, never read from an environment variable — so it doesn't
 # outlive the process and can't end up in a file the user might commit.
 ODOO_SESSION = ""
-MERGEBOT = services.MergebotService(effects, TTLCache(8 * 3600))  # 8h TTL (states change slowly)
+MERGEBOT = services.MergebotService(effects, TTLCache(900))
 DATABASE = services.DatabaseService(effects, TTLCache(60))
 # git on the user's repos — uncached (branch reads are volatile + fast); notify
 # routes the fetch/rebase progress phases to the browser event log

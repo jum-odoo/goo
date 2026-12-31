@@ -308,8 +308,11 @@ export class StorePlugin extends Plugin {
   ): void {
     for (const [k, v] of Object.entries(states || {})) {
       const rec = this._live(MergebotStatus, k);
-      if (rec) rec.state.set(v);
-      else
+      if (rec) {
+        rec.state.set(v);
+        // a state comes without a detail when no merge requirement is unmet
+        rec.detail.set((details || {})[k] ?? null);
+      } else
         this.orm.create(MergebotStatus, {
           id: k,
           state: v,

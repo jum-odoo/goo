@@ -249,28 +249,72 @@ describe("CodePlugin.reposWithGithub / isExternalRepo", () => {
 describe("CodePlugin.loadMergebot dedup", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
 
-  it("shows cached states at once, re-asks an open PR's once per session, never a merged one's", async () => {
+  it("shows cached states at once, re-asks an open PR's once per session, never a merged or closed one's", async () => {
     await cachePut("oo-mergebot-cache", {
-      states: { "odoo/odoo#1": "approved", "odoo/odoo#2": "merged" },
+      states: { "odoo/odoo#1": "approved", "odoo/odoo#2": "merged", "odoo/odoo#3": "closed" },
       details: {},
-      forwardPorts: { "odoo/odoo#1": [], "odoo/odoo#2": [] },
+      forwardPorts: { "odoo/odoo#1": [], "odoo/odoo#2": [], "odoo/odoo#3": [] },
     });
     const { plugin } = makePlugin();
     respondWith({ states: { "odoo/odoo#1": "staged" }, details: {}, forward_ports: {} });
     const prs = [
       { github: "odoo/odoo", number: 1 },
       { github: "odoo/odoo", number: 2 },
+      { github: "odoo/odoo", number: 3 },
     ];
     const load = plugin.loadMergebot(prs);
     await plugin._hydrated;
-    expect(plugin.mergebot()).toEqual({ "odoo/odoo#1": "approved", "odoo/odoo#2": "merged" });
+    expect(plugin.mergebot()).toEqual({
+      "odoo/odoo#1": "approved",
+      "odoo/odoo#2": "merged",
+      "odoo/odoo#3": "closed",
+    });
     await load;
     await plugin.loadMergebot(prs);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).prs).toEqual([prs[0]]);
     expect(plugin.mergebot()["odoo/odoo#1"]).toBe("staged");
     const cached = await cacheGet<{ states: Record<string, string> }>("oo-mergebot-cache");
-    expect(cached!.states).toEqual({ "odoo/odoo#1": "staged", "odoo/odoo#2": "merged" });
+    expect(cached!.states).toEqual({
+      "odoo/odoo#1": "staged",
+      "odoo/odoo#2": "merged",
+      "odoo/odoo#3": "closed",
+    });
+  });
+
+  it("a refresh skips only the merged PRs whose forward ports are all merged", async () => {
+    const { plugin, store } = makePlugin();
+    const row = (number: number, status: string) => ({
+      branch: "master",
+      cells: [
+        {
+          repository: "odoo/odoo",
+          pulls: [{ github: "odoo/odoo", number, status, detail: "", category: "" }],
+        },
+      ],
+    });
+    store.mergeMergebot(
+      {
+        "odoo/odoo#1": "closed",
+        "odoo/odoo#2": "merged",
+        "odoo/odoo#3": "merged",
+        "odoo/odoo#4": "merged",
+      },
+      {},
+      {
+        "odoo/odoo#1": [],
+        "odoo/odoo#2": [row(20, "ready")],
+        "odoo/odoo#3": [row(30, "closed")],
+        "odoo/odoo#4": [row(40, "merged at 2026-12-30")],
+      },
+    );
+    respondWith({ states: { "odoo/odoo#1": "ready", "odoo/odoo#2": "merged" }, details: {} });
+    const prs = [1, 2, 3, 4].map((number) => ({ github: "odoo/odoo", number }));
+    await plugin.refreshStatuses([], prs);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).prs).toEqual(
+      prs.slice(0, 3),
+    );
+    expect(plugin.mergebot()["odoo/odoo#1"]).toBe("ready"); // reopened
   });
 
   it("fetches an unknown PR and merges the result into the store", async () => {

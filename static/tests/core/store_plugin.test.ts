@@ -74,6 +74,13 @@ describe("StorePlugin", () => {
     expect(store.mergebot()).toEqual({ "odoo/odoo#1": "merged" });
   });
 
+  it("mergeMergebot drops the unmet requirements of a state that comes without any", () => {
+    const store = newPlugin(StorePlugin);
+    store.mergeMergebot({ "odoo/odoo#1": "blocked" }, { "odoo/odoo#1": "Review" }, {});
+    store.mergeMergebot({ "odoo/odoo#1": "ready" }, {}, {});
+    expect(store.mbDetails()).toEqual({});
+  });
+
   it("closePr marks a PR closed in place, readyPr clears draft", () => {
     const store = newPlugin(StorePlugin);
     store.mergePrRepos(

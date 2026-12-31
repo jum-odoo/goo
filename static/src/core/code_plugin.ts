@@ -37,21 +37,30 @@ export interface PrRef {
   number: number;
 }
 
-// whether a merged PR's forward-port chain is done in its repo `github`: every
-// matrix row holds merged pulls of it, up to the end or to a closed one (which
-// stops the chain) — until then fw-bot keeps adding to it
+// a forward-port matrix row's pulls in the repo `github`
+const pullsOf = (row: ForwardPortRow, github: string) =>
+  (row.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
+
+// whether every matrix row holds merged pulls of the repo `github`
+function forwardPortsMerged(rows: ForwardPortRow[], github: string): boolean {
+  return rows.every((row) => {
+    const pulls = pullsOf(row, github);
+    return pulls.length > 0 && pulls.every((p) => /^merged\b/i.test(p.status || ""));
+  });
+}
+
+// whether a merged PR's forward-port chain is done in its repo `github`: all merged,
+// up to the end or to a closed one (which stops the chain) — until then fw-bot keeps
+// adding to it
 export function forwardPortsSettled(
   rows: ForwardPortRow[] | null | undefined,
   github: string,
 ): boolean {
-  for (const row of rows || []) {
-    const pulls = (row.cells || [])
-      .flatMap((c) => c.pulls || [])
-      .filter((p) => p.github === github);
-    if (pulls.some((p) => /^closed\b/i.test(p.status || ""))) return true;
-    if (!pulls.length || !pulls.every((p) => /^merged\b/i.test(p.status || ""))) return false;
-  }
-  return true;
+  const all = rows || [];
+  const stop = all.findIndex((row) =>
+    pullsOf(row, github).some((p) => /^closed\b/i.test(p.status || "")),
+  );
+  return forwardPortsMerged(stop < 0 ? all : all.slice(0, stop), github);
 }
 
 // a one-shot refresh scope: null = none armed, true = everything, a Set = those keys
@@ -245,13 +254,13 @@ export class CodePlugin extends Plugin {
   }
 
   // mergebot state for the given PRs. Only fetch what we don't already hold, or
-  // only hold from the cache and haven't re-asked this session (a merged PR's is
-  // final once its forward-port chain is: kept as cached), and isn't already in
-  // flight — that dedup is what stops
-  // the screens' load effects (which re-run when the signal updates) from looping.
+  // only hold from the cache and haven't re-asked this session (a closed PR's is kept
+  // as cached), and isn't already in flight — that dedup is what stops the screens'
+  // load effects (which re-run when the signal updates) from looping.
   // An armed one-shot refresh widens the batch to the given PRs in scope (held ones
   // included) and asks the server to re-scrape; the held badges stay visible and
-  // update in place.
+  // update in place. Even a refresh skips a merged PR once all its forward ports are
+  // merged too; a closed PR or forward port can be reopened, so it re-asks those.
   async loadMergebot(prs: PrRef[]): Promise<void> {
     await this._hydrated;
     const refresh = this._mbRefresh;
@@ -261,9 +270,11 @@ export class CodePlugin extends Plugin {
     const todo = prs.filter((p) => {
       const k = `${p.github}#${p.number}`;
       if (this.store.mbPending.has(k)) return false;
-      if (inScope(k) || !(k in have) || !(k in forwardPorts)) return true;
-      if (this._mbAsked.has(k)) return false;
-      return have[k] !== "merged" || !forwardPortsSettled(forwardPorts[k], p.github);
+      if (!(k in have) || !(k in forwardPorts)) return true;
+      const merged = have[k] === "merged";
+      if (inScope(k)) return !merged || !forwardPortsMerged(forwardPorts[k] || [], p.github);
+      if (this._mbAsked.has(k) || have[k] === "closed") return false;
+      return !merged || !forwardPortsSettled(forwardPorts[k], p.github);
     });
     if (!todo.length) return;
     this._mbRefresh = null; // consumed by this batch — dedup resumes when it lands
@@ -789,11 +800,14 @@ export class CodePlugin extends Plugin {
     );
   }
 
+  // post "@robodoo r+" on a PR, then refresh its mergebot status
   async postRPlus(github: string, number: number): Promise<boolean> {
     this.eventLog.add(`posting @robodoo r+ on PR #${number} (${github})`);
     try {
       await postJSON("/api/prs/r-plus", { repo: github, number });
       this.eventLog.add(`posted @robodoo r+ on PR #${number} (${github})`);
+      // re-scrape the PR's mergebot state + forward ports, so its badge shows the r+
+      await this.refreshStatuses(null, [{ github, number }]);
       return true;
     } catch (e) {
       this.eventLog.add(
