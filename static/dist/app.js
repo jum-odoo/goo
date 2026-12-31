@@ -11900,8 +11900,11 @@ function isMerged(row, mbState) {
 function matrixMerged(pull) {
   return /^merged\b/i.test(pull.status || "");
 }
+function matrixClosed(pull) {
+  return /^closed\b/i.test(pull.status || "");
+}
 function forwardPortPulls(fp, github) {
-  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
+  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github && !matrixClosed(p));
 }
 var RequestedPrCell = class extends Component {
   static components = { TaskButton };
@@ -11995,6 +11998,7 @@ var BranchCell = class extends Component {
 };
 var STATUS_META = {
   merged: { label: "Merged", cls: "merged" },
+  closed: { label: "Closed", cls: "other" },
   staged: { label: "Staged", cls: "ready" },
   rplus: { label: "R+'d", cls: "ready" },
   commented: { label: "Commented", cls: "progress" },
@@ -12003,22 +12007,23 @@ var STATUS_META = {
 };
 function statusKey(row, mbState, mbDetail) {
   if (isMerged(row, mbState)) return "merged";
+  if (mbState === "closed") return "closed";
   if (mbState === "staged" || mbState === "staging") return "staged";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   if (row.reviewStatus === "reviewed") return "reviewed";
   if (row.reviewStatus === "commented") return "commented";
   return "to_review";
 }
-function taskFullyMerged(rows, code) {
+function taskClosed(rows, code) {
   return rows.every((row) => {
     const key = `${row.github}#${row.number}`;
     const mbState = code.mergebot()[key] || "";
-    if (!isMerged(row, mbState)) return false;
+    if (!isMerged(row, mbState)) return mbState === "closed";
     return (code.mbForwardPorts()[key] || []).every((fp) => {
       const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
       if (!pulls.length) return false;
       return pulls.every(
-        (p) => matrixMerged(p) || code.mergebot()[`${p.github}#${p.number}`] === "merged"
+        (p) => matrixMerged(p) || matrixClosed(p) || ["merged", "closed"].includes(code.mergebot()[`${p.github}#${p.number}`])
       );
     });
   });
@@ -12104,6 +12109,7 @@ var ReviewsScreen = class extends Component {
             <option value="rplus">R+'d</option>
             <option value="staged">Staged</option>
             <option value="merged">Merged</option>
+            <option value="closed">Closed</option>
           </select>
           <label class="rev-chk" title="show the PRs opened from outside the organization">
             <input type="checkbox" t-att-checked="this.showExternal()" t-on-change="() => this.showExternal.set(!this.showExternal())"/>External
@@ -12111,7 +12117,7 @@ var ReviewsScreen = class extends Component {
         </t>
         <t t-set-slot="top-right">
           <span class="meta" t-out="this.stamp"/>
-          <button t-if="this.mergedTaskCount" class="pbtn danger" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
+          <button t-if="this.closedTasks().length" class="pbtn danger" t-on-click="() => this.untrackAllClosed()">Untrack all closed (<t t-out="this.closedTasks().length"/>)</button>
           <button class="pbtn rev-refresh" t-att-disabled="this.loads() > 0" t-on-click="() => this.refresh()">
             <span t-if="this.loads() > 0" class="rev-refresh-spin"/>
             <t t-else="" t-out="this.refreshIcon"/>
@@ -12250,8 +12256,8 @@ var ReviewsScreen = class extends Component {
   rows = () => this.groupsView().flatMap((g) => this.taskRows(g.rows));
   groupByBranch = (row) => row.branch;
   // a task's rows as listed: its tracked PRs, then — once one is merged — a row
-  // per forward port fw-bot opened in that PR's own repo, ordered by version (the
-  // matrix's branch order) then repo.
+  // per forward port fw-bot opened in that PR's own repo (one closed unmerged is
+  // left out), ordered by version (the matrix's branch order) then repo.
   // The merged rows of the versions before the latest one with a PR are folded
   // behind a "Show N previous pull requests" row (see expandedTasks) — their info
   // is only fetched once shown.
@@ -12802,16 +12808,17 @@ var ReviewsScreen = class extends Component {
     await syncReviewWorktree(this._dialogPlugins(), ws, this._targetsFor(rows));
     await runClaudeReview(this._dialogPlugins(), ws);
   }
-  // how many tasks are fully merged (base PR(s) + every forward port) — drives
-  // the top bar's "Untrack all merged" button, both its visibility and count.
-  get mergedTaskCount() {
-    return this.groupsView().filter((g) => taskFullyMerged(g.rows, this.code)).length;
-  }
-  // untracking a task that isn't fully merged yet means goo stops following
-  // it through review/merge — worth a pause. A fully-merged task has nothing
-  // left to lose, so it skips the prompt.
+  // the tasks with nothing left to follow (every PR merged or closed, forward ports
+  // included) — drives the top bar's "Untrack all closed" button, both its visibility
+  // and count.
+  closedTasks = computed(
+    () => this.groupsView().filter((g) => taskClosed(g.rows, this.code))
+  );
+  // untracking a task that still has an open PR means goo stops following it
+  // through review/merge — worth a pause. A closed task (merged or not) has
+  // nothing left to lose, so it skips the prompt.
   async _confirmUntrack(rows) {
-    if (taskFullyMerged(rows, this.code)) return true;
+    if (taskClosed(rows, this.code)) return true;
     const n = rows.length;
     const res = await this.dialogs.open({
       title: `Untrack unmerged PR${n === 1 ? "" : "s"}?`,
@@ -12828,15 +12835,14 @@ var ReviewsScreen = class extends Component {
     );
     await this._removeWorkspaceIfOrphaned(rows[0]?.branch);
   }
-  // bulk-drop every task that's fully merged (base PR(s) + every forward port)
-  // — the top bar's "Untrack all merged" button.
-  async untrackAllMerged() {
-    const groups = this.groupsView().filter((g) => taskFullyMerged(g.rows, this.code));
+  // bulk-drop every closed task — the top bar's "Untrack all closed" button.
+  async untrackAllClosed() {
+    const groups = this.closedTasks();
     if (!groups.length) return;
     const n = groups.length;
     const res = await this.dialogs.open({
-      title: `Untrack ${n} fully-merged task${n === 1 ? "" : "s"}?`,
-      message: "Every base PR and forward port in these tasks has been merged.",
+      title: `Untrack ${n} closed task${n === 1 ? "" : "s"}?`,
+      message: "Every PR in these tasks has been merged or closed, forward ports included.",
       okLabel: "Untrack"
     });
     if (!res) return;
