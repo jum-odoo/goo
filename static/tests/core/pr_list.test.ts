@@ -39,6 +39,14 @@ describe("statusKey", () => {
     expect(statusKey({ state: "open" }, "error", "")).toBe("error");
   });
 
+  it("ready when mergebot only has to stage the PR", () => {
+    expect(statusKey({ state: "open", reviewStatus: "commented" }, "ready", "")).toBe("ready");
+  });
+
+  it("rplus when r+'d but still blocked on its CI", () => {
+    expect(statusKey({ state: "open" }, "blocked", "CI")).toBe("rplus");
+  });
+
   it("rplus when mbState is r+'d and not itself a review request", () => {
     expect(statusKey({ state: "open" }, "approved", "")).toBe("rplus");
   });

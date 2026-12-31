@@ -81,7 +81,15 @@ export interface PrTask {
 }
 
 export type StatusKey =
-  "merged" | "closed" | "error" | "staged" | "rplus" | "reviewed" | "commented" | "to_review";
+  | "merged"
+  | "closed"
+  | "error"
+  | "staged"
+  | "ready"
+  | "rplus"
+  | "reviewed"
+  | "commented"
+  | "to_review";
 
 // "" = all, "unmerged" = still in flight, "mine" / "external" = by author, or a status
 type FilterKey = "" | "unmerged" | "mine" | "external" | StatusKey;
@@ -112,6 +120,7 @@ export const STATUS_META: Record<StatusKey, { label: string; cls: string }> = {
   commented: { label: "Commented", cls: "progress" },
   reviewed: { label: "Reviewed", cls: "progress" },
   rplus: { label: "R+'d", cls: "ready" },
+  ready: { label: "Ready", cls: "ready" },
   staged: { label: "Staged", cls: "ready" },
   error: { label: "Error", cls: "blocked" },
   merged: { label: "Merged", cls: "merged" },
@@ -147,8 +156,8 @@ function forwardPortPulls(fp: ForwardPortRow, github: string): ForwardPortPull[]
 }
 
 // "merged" outranks everything else, then "closed" (mergebot's word for closed
-// unmerged — GitHub's "closed" covers merged PRs too), "error" (a failed staging) and
-// "staged". mbIsRPlus also returns true for those mergebot states, so they must be
+// unmerged — GitHub's "closed" covers merged PRs too), "error" (a failed staging),
+// "staged" and "ready" (r+'d with its CI passed: waiting for a staging). mbIsRPlus also returns true for those mergebot states, so they must be
 // caught first or they'd be misfiled as "rplus".
 export function statusKey(
   row: { state?: string; reviewStatus?: ReviewStatus },
@@ -159,6 +168,7 @@ export function statusKey(
   if (mbState === "closed") return "closed";
   if (mbState === "error") return "error";
   if (mbState === "staged" || mbState === "staging") return "staged";
+  if (mbState === "ready") return "ready";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   return row.reviewStatus || "to_review";
 }
@@ -540,9 +550,11 @@ export class PrTasks {
   }
 
   // an open PR's CI: red if any check failed, else amber if any is running, else
-  // green; null until its checks are known, and once it's closed or merged
+  // green; null until its checks are known, and once mergebot has it ready, staged,
+  // merged or closed
   ci(row: PrRow): { cls: string; title: string } | null {
-    if (!row.ci.length || row.state !== "open" || isMerged(row, this.mbState(row))) return null;
+    if (!row.ci.length || row.state !== "open") return null;
+    if (["ready", "staged", "merged", "closed"].includes(this.statusOf(row) || "")) return null;
     const states = row.ci.map((c) => c.state);
     if (states.includes("failure")) return { cls: "fail", title: "CI failed" };
     if (states.includes("pending")) return { cls: "run", title: "CI running" };

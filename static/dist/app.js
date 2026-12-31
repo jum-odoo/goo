@@ -6407,6 +6407,7 @@ var STATUS_META = {
   commented: { label: "Commented", cls: "progress" },
   reviewed: { label: "Reviewed", cls: "progress" },
   rplus: { label: "R+'d", cls: "ready" },
+  ready: { label: "Ready", cls: "ready" },
   staged: { label: "Staged", cls: "ready" },
   error: { label: "Error", cls: "blocked" },
   merged: { label: "Merged", cls: "merged" },
@@ -6429,6 +6430,7 @@ function statusKey(row, mbState, mbDetail) {
   if (mbState === "closed") return "closed";
   if (mbState === "error") return "error";
   if (mbState === "staged" || mbState === "staging") return "staged";
+  if (mbState === "ready") return "ready";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   return row.reviewStatus || "to_review";
 }
@@ -6734,9 +6736,11 @@ var PrTasks = class {
     return state && `mergebot: ${state}${detail ? ` \u2014 missing: ${detail}` : ""}`;
   }
   // an open PR's CI: red if any check failed, else amber if any is running, else
-  // green; null until its checks are known, and once it's closed or merged
+  // green; null until its checks are known, and once mergebot has it ready, staged,
+  // merged or closed
   ci(row) {
-    if (!row.ci.length || row.state !== "open" || isMerged(row, this.mbState(row))) return null;
+    if (!row.ci.length || row.state !== "open") return null;
+    if (["ready", "staged", "merged", "closed"].includes(this.statusOf(row) || "")) return null;
     const states = row.ci.map((c) => c.state);
     if (states.includes("failure")) return { cls: "fail", title: "CI failed" };
     if (states.includes("pending")) return { cls: "run", title: "CI running" };
@@ -7085,7 +7089,7 @@ var localBranches = (task) => task.tracked.flatMap((r) => r.local || []);
 var FILTERS = [
   ["", "All"],
   ["unmerged", "All (except merged)"],
-  ...["to_review", "rplus", "staged", "error", "merged", "closed"].map(
+  ...["to_review", "rplus", "ready", "staged", "error", "merged", "closed"].map(
     (key) => [key, STATUS_META[key].label]
   )
 ];

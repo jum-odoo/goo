@@ -115,6 +115,10 @@ describe("Reviews screen — the queue", () => {
             .filter((pr) => asked.includes(`${pr.github}#${pr.number}`)),
         };
       },
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        states: { ...MERGEBOT.states, "other/lib#4": "approved" },
+      }),
     });
     expect(app.root.querySelectorAll("thead th").length).toBe(8); // no CI column
     const pill = (row: HTMLElement) => row.querySelector<HTMLElement>(".rev-status .rev-ci");
@@ -146,6 +150,31 @@ describe("Reviews screen — the queue", () => {
     await click(app.root.querySelector<HTMLElement>("h1")!); // a click elsewhere closes it
     expect(document.querySelector(".ci-menu")!.classList.contains("hidden")).toBe(true);
   });
+
+  it.each([
+    ["approved", ["R+'d", "CI"]],
+    ["ready", ["Ready"]],
+    ["staged", ["Staged"]],
+    ["merged", ["Merged"]],
+    ["closed", ["Closed"]],
+  ])(
+    "shows an open PR's CI pill until it's ready, staged, merged or closed: %s",
+    async (state, pills) => {
+      const checks = [
+        { context: "ci/runbot", state: "success", url: "https://ci.example/ci/runbot" },
+      ];
+      const ci = { overall: "", runbot: "", checks };
+      app = await mount({
+        "/api/prs/info": { prs: PR_INFO.prs.map((pr) => ({ ...pr, ci })) },
+        "/api/mergebot": mergebotRoute({
+          ...MERGEBOT,
+          states: { ...MERGEBOT.states, "odoo/odoo#1": state },
+        }),
+      });
+      const [row] = groupRows("18.0-task-x");
+      expect([...row.querySelectorAll(".rev-status > *")].map(text)).toEqual(pills);
+    },
+  );
 
   it("groups tracked PRs by branch, one row per PR and forward port", async () => {
     app = await mount();
@@ -194,9 +223,9 @@ describe("Reviews screen — the queue", () => {
     // the header acts on the tracked PR alone
     expect(groupHead("17.0-fix-y").querySelector(".rev-important.on")).not.toBeNull();
 
-    // a repo that isn't configured shows its github slug; mergebot "ready" = r+'d
+    // a repo that isn't configured shows its github slug; mergebot has it ready
     const [ext] = groupRows("ext-branch");
-    expect(cols(ext)).toEqual(["main", "other/lib#4", "Title 4", "ext-branch", "R+'d"]);
+    expect(cols(ext)).toEqual(["main", "other/lib#4", "Title 4", "ext-branch", "Ready"]);
 
     // the forward port's own status was fetched as well
     const asked = app
@@ -529,6 +558,20 @@ describe("Reviews screen — the queue", () => {
       }),
     });
     expect(cols(groupRows("ext-branch")[0])[4]).toBe("Staged");
+  });
+
+  it("shows a PR as Ready on Refresh, once its review requirement is met", async () => {
+    const pr = "odoo/odoo#1";
+    const reply = (state: string, details: Record<string, string>) =>
+      mergebotRoute({ ...MERGEBOT, states: { ...MERGEBOT.states, [pr]: state }, details });
+    let route = reply("blocked", { [pr]: "Review" });
+    app = await mount({ "/api/mergebot": (body: unknown) => route(body) });
+    const pill = () => groupRows("18.0-task-x")[0].querySelector<HTMLElement>(".dash-pr-state")!;
+    expect(pill().title).toBe("mergebot: blocked — missing: Review");
+    route = reply("ready", {});
+    await click(button(app.root, "Refresh"));
+    expect(text(pill())).toBe("Ready");
+    expect(pill().title).toBe("mergebot: ready");
   });
 
   it("disables Add PR while its input is empty", async () => {

@@ -42,7 +42,7 @@ const localBranches = (task: PrTask): LocalBranch[] => task.tracked.flatMap((r) 
 const FILTERS: FilterOption[] = [
   ["", "All"],
   ["unmerged", "All (except merged)"],
-  ...(["to_review", "rplus", "staged", "error", "merged", "closed"] as const).map(
+  ...(["to_review", "rplus", "ready", "staged", "error", "merged", "closed"] as const).map(
     (key): FilterOption => [key, STATUS_META[key].label],
   ),
 ];
